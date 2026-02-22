@@ -1,0 +1,109 @@
+"""
+ACDIN Configuration Module
+Centralized configuration management with environment-aware settings
+"""
+import os
+from typing import Dict, Any, Optional
+from dataclasses import dataclass, field
+from enum import Enum
+import logging
+from dotenv import load_dotenv
+
+# Load environment variables
+load_dotenv()
+
+class Environment(Enum):
+    """Deployment environment types"""
+    DEVELOPMENT = "development"
+    STAGING = "staging"
+    PRODUCTION = "production"
+
+@dataclass
+class DomainConfig:
+    """Configuration for individual domain connections"""
+    name: str
+    priority: int
+    max_connections: int
+    timeout_seconds: int = 30
+    retry_attempts: int = 3
+    health_check_interval: int = 60
+
+@dataclass
+class FirebaseConfig:
+    """Firebase configuration with validation"""
+    project_id: str = field(default_factory=lambda: os.getenv("FIREBASE_PROJECT_ID", ""))
+    credentials_path: Optional[str] = field(default_factory=lambda: os.getenv("FIREBASE_CREDENTIALS_PATH"))
+    database_url: str = field(default_factory=lambda: os.getenv("FIREBASE_DATABASE_URL", ""))
+    
+    def validate(self) -> bool:
+        """Validate Firebase configuration"""
+        if not self.project_id:
+            logging.error("Firebase project_id is required")
+            return False
+        if not self.database_url:
+            logging.warning("Firebase database_url not provided, some features may be limited")
+        return True
+
+@dataclass
+class ACDINConfig:
+    """Main ACDIN configuration"""
+    environment: Environment = field(
+        default_factory=lambda: Environment(os.getenv("ACDIN_ENV", "development"))
+    )
+    log_level: str = field(default_factory=lambda: os.getenv("LOG_LEVEL", "INFO"))
+    
+    # Integration settings
+    max_concurrent_connections: int = 10
+    data_retention_days: int = 30
+    optimization_interval_minutes: int = 5
+    
+    # Domain configurations
+    domains: Dict[str, DomainConfig] = field(default_factory=dict)
+    
+    # Firebase configuration
+    firebase: FirebaseConfig = field(default_factory=FirebaseConfig)
+    
+    # Performance thresholds
+    bottleneck_threshold: float = 0.8  # 80% utilization
+    adaptation_threshold: float = 0.7  # 70% performance drop triggers adaptation
+    
+    def __post_init__(self):
+        """Initialize default domains after object creation"""
+        self.domains = {
+            "data_processing": DomainConfig("data_processing", 1, 5),
+            "model_training": DomainConfig("model_training", 2, 3),
+            "inference": DomainConfig("inference", 3, 8),
+            "monitoring": DomainConfig("monitoring", 4, 2),
+        }
+        
+    def validate(self) -> bool:
+        """Validate all configuration parameters"""
+        validations = [
+            ("environment", self.environment in Environment),
+            ("max_concurrent_connections", self.max_concurrent_connections > 0),
+            ("data_retention_days", self.data_retention_days > 0),
+            ("bottleneck_threshold", 0 < self.bottleneck_threshold <= 1),
+            ("adaptation_threshold", 0 < self.adaptation_threshold <= 1),
+        ]
+        
+        for param, condition in validations:
+            if not condition:
+                logging.error(f"Invalid configuration for {param}: {getattr(self, param)}")
+                return False
+        
+        return self.firebase.validate()
+
+# Global configuration instance
+config = ACDINConfig()
+
+# Setup logging
+logging.basicConfig(
+    level=getattr(logging, config.log_level),
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    handlers=[
+        logging.StreamHandler(),
+        logging.FileHandler(f"acdin_{config.environment.value}.log")
+    ]
+)
+
+logger = logging.getLogger("acdin_config")
